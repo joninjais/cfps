@@ -45,11 +45,13 @@ class FwfdatabaseSearch extends Fwfdatabase
 
         // Yii::$app->facilityAccess->scopeQuery($query, 'FundHolderID');
 
+        $perPage = $params['per-page'] ?? null;
         $dataProvider = new ActiveDataProvider([
             'query' => $query,
-             //  'pagination' => FALSE,
-            'pagination' => true,
-            'pagination' => ['pagesize' => 10],
+            'pagination' => $perPage === 'all' ? false : [
+                'defaultPageSize' => 10,
+                'pageSizeLimit' => [1, 100],
+            ],
         ]);
 
         $this->load($params);
