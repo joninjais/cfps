@@ -35,6 +35,7 @@
 # IDE / Editor specific files
 .vscode/
 .idea/
+.mcp.server
 .nbproject/
 note.txt
 *.suo
