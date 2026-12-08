@@ -4,29 +4,37 @@ use yii\helpers\Html;
 /* @var $this \yii\web\View */
 /* @var $content string */
 
-if (in_array(Yii::$app->controller->action->id, ['login', 'change-password'])) {
+if (in_array(Yii::$app->controller->action->id, ['login', 'signup', 'change-password'])) {
     echo $this->render('main-login', ['content' => $content]);
 } else {
 
     if (class_exists('backend\assets\AppAsset')) {
         backend\assets\AppAsset::register($this);
     } else {
-        app\assets\AppAsset::register($this);
+        frontend\assets\AppAsset::register($this);
     }
 
-    dmstr\web\AdminLteAsset::register($this);
+    frontend\assets\CfpsThemeAsset::register($this);
 
     // Register custom CFPS theme CSS (overrides AdminLTE visuals)
     $this->registerCssFile('@web/css/cfps-theme.css', [
-        'depends' => ['dmstr\web\AdminLteAsset'],
+        'depends' => ['frontend\assets\CfpsThemeAsset'],
         'position' => \yii\web\View::POS_END,
     ]);
     // เพิ่ม Font Awesome 6
     $this->registerCssFile('@web/css/fontawesome-all.min.css', [
-        'depends' => ['dmstr\web\AdminLteAsset'],
+        'depends' => ['frontend\assets\CfpsThemeAsset'],
         'position' => \yii\web\View::POS_END,
     ]);
-    $directoryAsset = Yii::$app->assetManager->getPublishedUrl('@vendor/almasaeed2010/adminlte/dist');
+    $showTopMenu = !empty(Yii::$app->session['user']);
+    if ($showTopMenu) {
+        $topMenuCssPath = Yii::getAlias('@webroot/css/cfps-topmenu.css');
+        $this->registerCssFile('@web/css/cfps-topmenu.css?v=' . filemtime($topMenuCssPath), [
+            'depends' => ['frontend\assets\CfpsThemeAsset'],
+            'position' => \yii\web\View::POS_END,
+        ]);
+    }
+    $directoryAsset = Yii::$app->assetManager->getPublishedUrl('@web');
     ?>
     <?php $this->beginPage() ?>
     <!DOCTYPE html>
@@ -39,11 +47,16 @@ if (in_array(Yii::$app->controller->action->id, ['login', 'change-password'])) {
         <title><?= Html::encode($this->title) ?></title>
         <?php $this->head() ?>
     </head>
-    <body class="hold-transition skin-green layout-top-nav">
+    <body class="hold-transition skin-green layout-top-nav<?= $showTopMenu ? ' cfps-has-topmenu' : '' ?>">
     <?php $this->beginBody() ?>
     <div class="wrapper">
 
-        <?= $this->render('header.php', ['directoryAsset' => $directoryAsset]) ?>
+        <div class="cfps-sticky-top">
+            <?= $this->render('header.php', ['directoryAsset' => $directoryAsset]) ?>
+            <?php if ($showTopMenu): ?>
+                <?= $this->render('top-menu.php') ?>
+            <?php endif; ?>
+        </div>
 
         <?= $this->render('content.php', ['content' => $content, 'directoryAsset' => $directoryAsset]) ?>
 

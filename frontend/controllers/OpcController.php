@@ -1,6 +1,7 @@
 <?php
 
 namespace frontend\controllers;
+use frontend\components\ClaimReportTable;
 use yii\data\ActiveDataProvider;
 use yii\data\ArrayDataProvider;
 use yii;
@@ -11,10 +12,12 @@ class OpcController extends BaseController
     {
         $session = Yii::$app->session;
         $hoscode=$session['hoscode'];
+        $hospitalFacilityCodesSql = $this->hospitalFacilityCodesSql();
 
         $data = Yii::$app->request->get();
         $date1 = $data['date1'] ?? '';
         $date2 = $data['date2'] ?? '';
+        ClaimReportTable::validateDates($date1, $date2);
   
   
         $sql = "
@@ -25,9 +28,9 @@ class OpcController extends BaseController
         FROM
         opdata
         WHERE
-        opdata.hospcode = '$hoscode'
+        opdata.hospcode IN ($hospitalFacilityCodesSql)
         and opdata.FundHolderID = 'ccccc'
-        and opdata.dateserv between ':startDate' and ':endDate'
+        and opdata.dateserv between :startDate and :endDate
         and op_pp_type = 'op'
         ";
   
@@ -70,30 +73,29 @@ class OpcController extends BaseController
               $date2=date('Y-m-d');              
 
               $dq1=$yg.'-10-01';
-              $date1=$yg.'-10-01';
+              $date1=($yg + 543).'-10-01';
         	  //$dq1=วันที่เริ่มต้น
 
               $dq2=$yg1.'-09-30';
-              $date2=$yg1.'-09-30';
+              $date2=($yg1 + 543).'-09-30';
               //$dq2=วันที่สิ้นสุด   
             }
-//แทนค่า ? ด้วยวันที่
-        while ($ps=strpos($sql,":startDate")) {
-        $ps=strpos($sql,":startDate");
-        if($ps!==FALSE){  $qr = substr_replace($sql, $dq1, $ps ,10);   }
-        $ps2=strpos($qr,":endDate");
-        if($ps2!==FALSE){   $qr2 = substr_replace($qr, $dq2, $ps2 ,8); }
-        $sql=$qr2;
-        }
-//แทนค่า ? ด้วยวันที่
-
-    $query = Yii::$app->db->createCommand($sql)->queryAll();
+    $command = Yii::$app->db->createCommand($sql, [':startDate' => $dq1, ':endDate' => $dq2]);
+    $query = $command->queryAll();
+    $sql = $command->getRawSql();
     $dataProvider = new ArrayDataProvider([
             'allModels' => $query,
           //  'pagination' => FALSE,
             'pagination' => true,
             'pagination' => ['pagesize' => 10],
     ]);
+    $columns = ClaimReportTable::configure($dataProvider, $data);
+    if (isset($data['export'])) {
+        if (!is_string($data['export'])) {
+            throw new \yii\web\BadRequestHttpException('รูปแบบการส่งออกไม่ถูกต้อง');
+        }
+        return ClaimReportTable::export($dataProvider, $columns, $data['export'], 'opc');
+    }
   
   
                 return $this->render('index', [
@@ -103,6 +105,7 @@ class OpcController extends BaseController
                     'data' => $data,
                     'date1' => $date1,
                     'date2' => $date2,
+                    'columns' => $columns,
   
         ]);
     }

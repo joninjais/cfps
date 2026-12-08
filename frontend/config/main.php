@@ -17,8 +17,11 @@ return [
     'bootstrap' => ['log'],
     'controllerNamespace' => 'frontend\controllers',
     'components' => [
+        'facilityAccess' => [
+            'class' => 'frontend\components\FacilityAccess',
+        ],
         'request' => [
-            'csrfParam' => '_csrf-frontend',
+            'csrfParam' => '_csrf-frontend2',
             'csrfCookie' => ['httpOnly' => true, 'secure' => $isHttps],
             'parsers' => [
                 'application/json' => 'yii\web\JsonParser',
@@ -57,7 +60,8 @@ return [
         'view' => [
             'theme' => [
                 'pathMap' => [
-                    '@frontend/views' => '@frontend/themes/cfps'
+                    // '@frontend/views' => '@frontend/themes/cfps'
+                    '@app/views' => '@app/themes/cfps',
                 ],
             ],
        ],

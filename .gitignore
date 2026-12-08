@@ -36,6 +36,7 @@
 .vscode/
 .idea/
 .nbproject/
+note.txt
 *.suo
 *.imi
 *.DS_Store

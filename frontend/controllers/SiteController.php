@@ -17,6 +17,8 @@ use yii\data\ArrayDataProvider;
 use frontend\models\User;
 use frontend\models\Fwfdatabase;
 use frontend\models\LoginHistory;
+use frontend\components\RegistrationWindow;
+use yii\web\NotFoundHttpException;
 
 /**
  * Site controller
@@ -44,6 +46,7 @@ class SiteController extends BaseController
                 'class' => VerbFilter::class,
                 'actions' => [
                     'logout' => ['post'],
+                    'registration-status' => ['get'],
                 ],
             ],
         ];
@@ -70,7 +73,38 @@ class SiteController extends BaseController
      */
     protected function getPublicActionIds(): array
     {
-        return ['login', 'error', 'captcha', 'request-password-reset', 'reset-password'];
+        return ['login', 'signup', 'registration-status', 'facility-name', 'error', 'captcha', 'request-password-reset', 'reset-password'];
+    }
+
+    public function actionRegistrationStatus()
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+        Yii::$app->response->headers->set('Cache-Control', 'no-store, private');
+        $window = RegistrationWindow::current();
+        $now = time();
+        if (!RegistrationWindow::isOpen($window)) {
+            return ['open' => false];
+        }
+        return [
+            'open' => true,
+            'url' => Url::to(['/site/signup', 'token' => $window['token']]),
+            'remaining' => max(0, (int)$window['expires_at'] - $now),
+        ];
+    }
+
+    public function actionFacilityName()
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+        $hoscode = trim((string)Yii::$app->request->get('hoscode', ''));
+
+        if (!preg_match('/^\d{5}$/D', $hoscode)) {
+            return ['name' => null];
+        }
+
+        return [
+            'name' => Yii::$app->facilityAccess->facilityName($hoscode),
+            'role' => Yii::$app->facilityAccess->expectedStaffRole($hoscode),
+        ];
     }
 
     /**
@@ -83,6 +117,8 @@ class SiteController extends BaseController
 
         $session = Yii::$app->session;
         $hoscode=$session['hoscode'];
+        $facilityCodesSql = $this->facilityCodesSql();
+        $hospitalFacilityCodesSql = $this->hospitalFacilityCodesSql();
 
         
         $datenow=date('Y-m-d');
@@ -108,7 +144,7 @@ class SiteController extends BaseController
           $forward='';
         }
 ################################### client op pp ip ##########################################        
-    if($hoscode!='00064'){    
+    if(!$this->isProvincialAdmin()){
         $sqlip = "
         SELECT 
         q.FundHolderID hoscode, 
@@ -141,7 +177,7 @@ class SiteController extends BaseController
         ipdata
         left join chospital2 on ipdata.FundHolderID=chospital2.hospcode
         WHERE
-        ipdata.hospcode = '$hoscode'
+        ipdata.hospcode IN ($facilityCodesSql)
 				and ipdata.FundHolderID <> 'ccccc'
         and ipdata.dischartdate between ':startDate' and ':endDate'
         )as q 
@@ -158,7 +194,7 @@ class SiteController extends BaseController
         from
         ipdata 
         where dischartdate between ':startDate' and ':endDate'
-        and hospcode = '$hoscode'
+        and hospcode IN ($facilityCodesSql)
         ";
 
         $sqlip_a = "
@@ -170,7 +206,7 @@ class SiteController extends BaseController
         ,TRUNCATE(sum(q.costadjrw),2) costadjrw
         from (        
 				SELECT * FROM ipdata
-        WHERE hospcode = '$hoscode'
+        WHERE hospcode IN ($facilityCodesSql)
 				and dischartdate between ':startDate' and ':endDate'
 				and FundHolderID <> 'ccccc'
 				) as q
@@ -185,7 +221,7 @@ class SiteController extends BaseController
         ,TRUNCATE(sum(q.costadjrw),2) costadjrw
         from (        
 				SELECT * FROM ipdata
-        WHERE hospcode = '$hoscode'
+        WHERE hospcode IN ($facilityCodesSql)
 				and dischartdate between ':startDate' and ':endDate'
 				and FundHolderID = 'ccccc'
 				) as q
@@ -221,7 +257,7 @@ class SiteController extends BaseController
         ipdata
         left join chospital2 on ipdata.FundHolderID=chospital2.hospcode
         WHERE
-        ipdata.hospcode = '$hoscode'
+        ipdata.hospcode IN ($facilityCodesSql)
 				-- and ipdata.FundHolderID='10740'
 				and ipdata.FundHolderID='10740'
 				-- and ipdata.FundHolderID not in('10739','10740')
@@ -261,7 +297,7 @@ class SiteController extends BaseController
         ipdata
         left join chospital2 on ipdata.FundHolderID=chospital2.hospcode
         WHERE
-        ipdata.hospcode = '$hoscode'
+        ipdata.hospcode IN ($facilityCodesSql)
 		and ipdata.FundHolderID='10739'
 		and ipdata.FundHolderID<>'ccccc'
         and ipdata.dischartdate between ':startDate' and ':endDate'
@@ -298,7 +334,7 @@ class SiteController extends BaseController
         ipdata
         left join chospital2 on ipdata.FundHolderID=chospital2.hospcode
         WHERE
-        ipdata.hospcode = '$hoscode'
+        ipdata.hospcode IN ($facilityCodesSql)
 		and ipdata.FundHolderID not in('10739','10740')
 		and ipdata.FundHolderID<>'ccccc'
         and ipdata.dischartdate between ':startDate' and ':endDate'
@@ -327,7 +363,7 @@ class SiteController extends BaseController
 
         FROM opdata 
 
-        WHERE  hospcode = '$hoscode'
+        WHERE  hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 		and opdata.dateserv between ':startDate' and ':endDate'        
@@ -357,7 +393,7 @@ class SiteController extends BaseController
 
         FROM opdata 
 
-        WHERE  hospcode = '$hoscode'
+        WHERE  hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 				and opdata.FundHolderID <> 'ccccc'
@@ -388,7 +424,7 @@ class SiteController extends BaseController
     
             FROM opdata 
     
-            WHERE  hospcode = '$hoscode'
+            WHERE  hospcode IN ($hospitalFacilityCodesSql)
 --            and ($icd10CondOp)
             and op_pp_type = 'pp'
                     and opdata.dateserv between ':startDate' and ':endDate'
@@ -420,7 +456,7 @@ class SiteController extends BaseController
         ,chospital2.hosname hosname
         FROM opdata				   
         left join chospital2 on opdata.FundHolderID=chospital2.hospcode
-        WHERE  opdata.hospcode = '$hoscode'
+        WHERE  opdata.hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 		and opdata.dateserv between ':startDate' and ':endDate'
@@ -451,7 +487,7 @@ class SiteController extends BaseController
         ,chospital2.hosname hosname
         FROM opdata				   
         left join chospital2 on opdata.FundHolderID=chospital2.hospcode
-        WHERE  opdata.hospcode = '$hoscode'
+        WHERE  opdata.hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 		and opdata.dateserv between ':startDate' and ':endDate'
@@ -483,7 +519,7 @@ class SiteController extends BaseController
         ,chospital2.hosname hosname
         FROM opdata				   
         left join chospital2 on opdata.FundHolderID=chospital2.hospcode
-        WHERE  opdata.hospcode = '$hoscode'
+        WHERE  opdata.hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 		and opdata.dateserv between ':startDate' and ':endDate'
@@ -516,7 +552,7 @@ class SiteController extends BaseController
         ,chospital2.hosname hosname
         FROM opdata				   
         left join chospital2 on opdata.FundHolderID=chospital2.hospcode
-        WHERE  opdata.hospcode = '$hoscode'
+        WHERE  opdata.hospcode IN ($hospitalFacilityCodesSql)
 --        and ($icd10CondOp)
         and op_pp_type = 'pp'
 		and opdata.dateserv between ':startDate' and ':endDate'
@@ -550,7 +586,7 @@ class SiteController extends BaseController
         FROM
         opdata
         WHERE
-        opdata.hospcode = '$hoscode'
+        opdata.hospcode IN ($hospitalFacilityCodesSql)
         and opdata.dateserv between ':startDate' and ':endDate'
         and op_pp_type = 'op'
         )as q
@@ -578,7 +614,7 @@ class SiteController extends BaseController
         FROM
         opdata
         WHERE
-        opdata.hospcode = '$hoscode'
+        opdata.hospcode IN ($hospitalFacilityCodesSql)
         and opdata.FundHolderID <> 'ccccc'
         and opdata.dateserv between ':startDate' and ':endDate'
         and op_pp_type = 'op'
@@ -607,7 +643,7 @@ class SiteController extends BaseController
         FROM
         opdata
         WHERE
-        opdata.hospcode = '$hoscode'
+        opdata.hospcode IN ($hospitalFacilityCodesSql)
         and opdata.FundHolderID = 'ccccc'
         and opdata.dateserv between ':startDate' and ':endDate'
         and op_pp_type = 'op'
@@ -640,7 +676,7 @@ class SiteController extends BaseController
 					opdata
 					left join chospital2 on opdata.FundHolderID=chospital2.hospcode
 					WHERE
-					opdata.hospcode = '$hoscode'
+					opdata.hospcode IN ($hospitalFacilityCodesSql)
 					and opdata.FundHolderID<>'ccccc'
 					and opdata.dateserv between ':startDate' and ':endDate'
                     and op_pp_type = 'op'
@@ -673,7 +709,7 @@ class SiteController extends BaseController
 					opdata
 					left join chospital2 on opdata.FundHolderID=chospital2.hospcode
 					WHERE
-					opdata.hospcode = '$hoscode'
+					opdata.hospcode IN ($hospitalFacilityCodesSql)
 					and opdata.FundHolderID='10740'
 					and opdata.FundHolderID<>'ccccc'
 					and opdata.dateserv between ':startDate' and ':endDate'
@@ -707,7 +743,7 @@ class SiteController extends BaseController
 					opdata
 					left join chospital2 on opdata.FundHolderID=chospital2.hospcode
 					WHERE
-					opdata.hospcode = '$hoscode'
+					opdata.hospcode IN ($hospitalFacilityCodesSql)
 					and opdata.FundHolderID='10739'
 					and opdata.FundHolderID<>'ccccc'
 					and opdata.dateserv between ':startDate' and ':endDate'
@@ -741,7 +777,7 @@ class SiteController extends BaseController
 					opdata
 					left join chospital2 on opdata.FundHolderID=chospital2.hospcode
 					WHERE
-					opdata.hospcode = '$hoscode'
+					opdata.hospcode IN ($hospitalFacilityCodesSql)
 					and opdata.FundHolderID not in('10740','10739')
 					and opdata.FundHolderID<>'ccccc'
 					and opdata.dateserv between ':startDate' and ':endDate'
@@ -776,7 +812,7 @@ class SiteController extends BaseController
                  )
                  )
                     and opdata.FundHolderID <> 'ccccc'
-                and opdata.FundHolderID='$hoscode'
+                and opdata.FundHolderID IN ($facilityCodesSql)
                     ) as q
                     GROUP BY q.hosname     
             ";  
@@ -927,7 +963,7 @@ class SiteController extends BaseController
     ]);
                } //  if($hoscode!='00064'){ 
 ################################### SSJ ##########################################
-                if($hoscode=='00064'){
+                if($this->isProvincialAdmin()){
 
             #### 10740 ####                   
             $sqlssjop_10739 = "
@@ -1982,12 +2018,17 @@ ORDER BY q.cupcode, q.hospcode
      */
     public function actionLogin()
     {
+        Yii::$app->response->headers->set('Cache-Control', 'no-store, private');
+
         $session = Yii::$app->session;
 
         // Already logged in via custom session
         if (!empty($session['user'])) {
-            $check = User::findOne(['user' => $session['user']]);
-            if ($check) {
+            $check = User::findIdentity($session->get('userid'));
+            if ($check && (string)$check->user === (string)$session['user']) {
+                $session->removeFlash('error');
+                $session->removeFlash('danger');
+                $session->removeFlash('warning');
                 return $this->goHome();
             }
             // stale session — destroy it
@@ -1996,7 +2037,6 @@ ORDER BY q.cupcode, q.hospcode
 
         $model = new LoginForm();
         $post = Yii::$app->request->post('LoginForm');
-
         $username = trim($post['username'] ?? '');
         $password = $post['password'] ?? '';
 
@@ -2004,6 +2044,7 @@ ORDER BY q.cupcode, q.hospcode
             // Brute-force: 5 failed attempts in 5 minutes = lockout
             $cacheKey = 'login_fail:' . Yii::$app->request->userIP;
             $fails    = Yii::$app->cache->get($cacheKey) ?: 0;
+
             if ($fails >= 5) {
                 Yii::$app->session->setFlash('error', 'พยายามเข้าสู่ระบบผิดเกินกำหนด กรุณารอ 5 นาทีแล้วลองใหม่');
                 return $this->render('login', ['model' => $model]);
@@ -2016,9 +2057,41 @@ ORDER BY q.cupcode, q.hospcode
                 // Reset fail counter
                 Yii::$app->cache->delete($cacheKey);
 
+                if ($loginuser->approval_status !== User::APPROVAL_APPROVED) {
+                    LoginHistory::record(
+                        $loginuser->user,
+                        $loginuser->hoscode,
+                        'failed',
+                        $loginuser->approval_status === User::APPROVAL_PENDING ? 'approval_pending' : 'account_not_approved'
+                    );
+                    Yii::$app->session->setFlash(
+                        'error',
+                        $loginuser->approval_status === User::APPROVAL_PENDING
+                            ? 'บัญชีของท่านอยู่ระหว่างรออนุมัติจาก สสจ.'
+                            : 'บัญชีนี้ยังไม่ได้รับอนุมัติ กรุณาติดต่อผู้ดูแลระบบ'
+                    );
+                    return $this->render('login', ['model' => $model]);
+                }
+
                 // Open and regenerate session to prevent session fixation
                 $session->open();
                 $session->regenerateID(true);
+
+                if (!Yii::$app->user->login($loginuser, 0)) {
+                    Yii::error('ไม่สามารถสร้างสถานะการเข้าสู่ระบบสำหรับ userid=' . $loginuser->userid, __METHOD__);
+                    throw new \yii\web\ForbiddenHttpException('ไม่สามารถเข้าสู่ระบบได้ กรุณาลองอีกครั้ง');
+                }
+
+                try {
+                    Yii::$app->facilityAccess->requireAnyRole(['provincialAdmin', 'userManager', 'hospitalStaff', 'pcuStaff']);
+                    Yii::$app->facilityAccess->requirePermission('accessApplication');
+                    Yii::$app->facilityAccess->requireFacilityRoleMatches();
+                } catch (\yii\web\ForbiddenHttpException $exception) {
+                    Yii::$app->user->logout(false);
+                    Yii::$app->session->setFlash('error', 'บัญชีนี้ยังไม่ได้รับการกำหนดสิทธิ์ กรุณาติดต่อผู้ดูแลระบบ');
+                    return $this->render('login', ['model' => $model]);
+                }
+
                 $session['user']       = $loginuser->user;
                 $session['fname']      = $loginuser->fname;
                 $session['lname']      = $loginuser->lname;
@@ -2027,15 +2100,20 @@ ORDER BY q.cupcode, q.hospcode
                     ->select('hosname')
                     ->from('chospital2')
                     ->where(['hospcode' => $loginuser->hoscode])
-                    ->scalar();                    
+                    ->scalar();
                 $session['orgname']    = $hosname;
-                $session['fullname']   = trim(($loginuser->fname ?? '') . ' ' . ($loginuser->lname ?? '')) ?: $loginuser->orgname;
+                $session['fullname']   = trim(($loginuser->fname ?? '') . ' ' . ($loginuser->lname ?? '')) ?: (string)$hosname;
                 $session['hoscode']    = $loginuser->hoscode;
                 $session['userid']     = $loginuser->userid;
                 $session['login_time'] = time();   // for 4-hour expiry check
 
                 // Record successful login in history
                 LoginHistory::record($loginuser->user, $loginuser->hoscode, 'success');
+
+                // ล้างข้อความแจ้งเตือนสิทธิ์ที่ค้างมาจากก่อนเข้าสู่ระบบ
+                $session->removeFlash('error');
+                $session->removeFlash('danger');
+                $session->removeFlash('warning');
 
                 // Force password change if flagged
                 if ($loginuser->must_change_password) {
@@ -2048,6 +2126,7 @@ ORDER BY q.cupcode, q.hospcode
             // Increment fail counter (5 min TTL) & record failure
             Yii::$app->cache->set($cacheKey, $fails + 1, 300);
             LoginHistory::record($username, null, 'failed', 'invalid_credentials');
+
             Yii::$app->session->setFlash('error', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
         }
 
@@ -2159,6 +2238,8 @@ ORDER BY q.cupcode, q.hospcode
             return $this->redirect(['/site/login']);
         }
 
+        $facilityName = Yii::$app->facilityAccess->facilityName((string)$user->hoscode);
+        $user->orgname = $facilityName ?? '';
         $error   = null;
         $success = null;
 
@@ -2167,12 +2248,14 @@ ORDER BY q.cupcode, q.hospcode
 
             $user->fname       = trim($post['fname']       ?? '');
             $user->lname       = trim($post['lname']       ?? '');
-            $user->orgname     = trim($post['orgname']     ?? '');
+            $user->orgname     = $facilityName ?? '';
             $user->phonenumber = trim($post['phonenumber'] ?? '');
             $user->email       = trim($post['email']       ?? '');
 
             // validate only these fields
-            if ($user->validate(['fname', 'lname', 'phonenumber', 'email'])) {
+            if ($facilityName === null) {
+                $error = 'ไม่พบชื่อหน่วยบริการจากรหัสสถานพยาบาล กรุณาติดต่อผู้ดูแลระบบ';
+            } elseif ($user->validate(['fname', 'lname', 'phonenumber', 'email'])) {
                 $user->save(false, ['fname', 'lname', 'orgname', 'phonenumber', 'email']);
 
                 // sync session
@@ -2191,6 +2274,7 @@ ORDER BY q.cupcode, q.hospcode
             'user'    => $user,
             'error'   => $error,
             'success' => $success,
+            'facilityName' => $facilityName,
         ]);
     }
 
@@ -2232,14 +2316,35 @@ ORDER BY q.cupcode, q.hospcode
      *
      * @return mixed
      */
-    public function actionSignup()
+    public function actionSignup($token = null)
     {
+        Yii::$app->response->headers->set('Cache-Control', 'no-store, private');
+        Yii::$app->response->headers->set('Referrer-Policy', 'no-referrer');
+        if (!is_string($token) || !RegistrationWindow::isOpen(RegistrationWindow::current(), $token)) {
+            throw new NotFoundHttpException('ลิงก์สมัครไม่ถูกต้องหรือหมดเวลารับสมัครแล้ว');
+        }
         $model = new SignupForm();
-        if ($model->load(Yii::$app->request->post())) {
-            if ($user = $model->signup()) {
-                if (Yii::$app->getUser()->login($user)) {
-                    return $this->goHome();
+        if (Yii::$app->request->isPost && $model->load(Yii::$app->request->post())) {
+            $transaction = Yii::$app->db->beginTransaction();
+            try {
+                $window = RegistrationWindow::current(true);
+                if (!RegistrationWindow::isOpen($window, $token)) {
+                    throw new NotFoundHttpException('ลิงก์สมัครไม่ถูกต้องหรือหมดเวลารับสมัครแล้ว');
                 }
+                $user = $model->signup();
+                if ($user && !RegistrationWindow::isOpen($window, $token)) {
+                    throw new NotFoundHttpException('หมดเวลารับสมัครแล้ว กรุณาติดต่อผู้ดูแลระบบ');
+                }
+                $transaction->commit();
+                if ($user) {
+                    Yii::$app->session->setFlash('success', 'สมัครบัญชีสำเร็จ บัญชีของท่านจะเข้าใช้งานได้หลัง สสจ. อนุมัติ');
+                    return $this->redirect(['/site/login']);
+                }
+            } catch (\Throwable $exception) {
+                if ($transaction->isActive) {
+                    $transaction->rollBack();
+                }
+                throw $exception;
             }
         }
 
@@ -2303,6 +2408,8 @@ ORDER BY q.cupcode, q.hospcode
     {
         $session = Yii::$app->session;
         $hoscode = $session['hoscode'];
+        $facilityCodesSql = $this->facilityCodesSql();
+        $hospitalFacilityCodesSql = $this->hospitalFacilityCodesSql();
 
         $icd10Codes = ['Z34','Z13','Z35','Z30','Z31','Z32','Z33','Z39',
                        'Z364','Z37','Z21','Z23.2','Z240','Z244','Z245',
@@ -2348,7 +2455,7 @@ ORDER BY q.cupcode, q.hospcode
         // =========================================================
         //  Non-SSJ branch  (individual hospital)
         // =========================================================
-        if ($hoscode !== '00064') {
+        if (!$this->isProvincialAdmin()) {
 
             // ── IP aggregate queries ──────────────────────────────
             $sqlipall = "
@@ -2360,7 +2467,7 @@ ORDER BY q.cupcode, q.hospcode
             ,TRUNCATE(sum(costadjrw),2) as costadjrw
             from ipdata
             where dischartdate between ':startDate' and ':endDate'
-            and hospcode = '$hoscode'
+            and hospcode IN ($facilityCodesSql)
             ";
 
             $sqlip_a = "
@@ -2369,7 +2476,7 @@ ORDER BY q.cupcode, q.hospcode
             ,TRUNCATE(sum(adjrw),4) adjrw ,TRUNCATE(sum(q.costadjrw),2) costadjrw
             from (
             SELECT * FROM ipdata
-            WHERE hospcode = '$hoscode'
+            WHERE hospcode IN ($hospitalFacilityCodesSql)
             and dischartdate between ':startDate' and ':endDate'
             and FundHolderID <> 'ccccc'
             ) as q
@@ -2381,7 +2488,7 @@ ORDER BY q.cupcode, q.hospcode
             ,TRUNCATE(sum(adjrw),4) adjrw ,TRUNCATE(sum(q.costadjrw),2) costadjrw
             from (
             SELECT * FROM ipdata
-            WHERE hospcode = '$hoscode'
+            WHERE hospcode IN ($hospitalFacilityCodesSql)
             and dischartdate between ':startDate' and ':endDate'
             and FundHolderID = 'ccccc'
             ) as q
@@ -2395,7 +2502,7 @@ ORDER BY q.cupcode, q.hospcode
             cast(ipdata.los as int) los,ipdata.cost cost,ipdata.adjrw,
             TRUNCATE(ipdata.adjrw*8600,2) as costadjrw,ipdata.FundHolderID
             FROM ipdata
-            WHERE ipdata.hospcode = '$hoscode'
+            WHERE ipdata.hospcode IN ($facilityCodesSql)
             and ipdata.FundHolderID not in('10739','10740')
             and ipdata.FundHolderID<>'ccccc'
             and ipdata.dischartdate between ':startDate' and ':endDate' )as q
@@ -2409,7 +2516,7 @@ ORDER BY q.cupcode, q.hospcode
             cast(ipdata.los as int) los,ipdata.cost cost,ipdata.adjrw,
             TRUNCATE(ipdata.adjrw*8600,2) as costadjrw,ipdata.FundHolderID
             FROM ipdata
-            WHERE ipdata.hospcode = '$hoscode'
+            WHERE ipdata.hospcode IN ($facilityCodesSql)
             and ipdata.FundHolderID='10739'
             and ipdata.FundHolderID<>'ccccc'
             and ipdata.dischartdate between ':startDate' and ':endDate' )as q
@@ -2423,7 +2530,7 @@ ORDER BY q.cupcode, q.hospcode
             cast(ipdata.los as int) los,ipdata.cost cost,ipdata.adjrw,
             TRUNCATE(ipdata.adjrw*8600,2) as costadjrw,ipdata.FundHolderID
             FROM ipdata
-            WHERE ipdata.hospcode = '$hoscode'
+            WHERE ipdata.hospcode IN ($facilityCodesSql)
             and ipdata.FundHolderID='10740'
             and ipdata.FundHolderID<>'ccccc'
             and ipdata.dischartdate between ':startDate' and ':endDate' )as q
@@ -2438,7 +2545,7 @@ ORDER BY q.cupcode, q.hospcode
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim,
             opdata.FundHolderID as fundHos
             FROM opdata
-            WHERE hospcode = '$hoscode'
+            WHERE hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'op'            
             and opdata.dateserv between ':startDate' and ':endDate'
             ) as q
@@ -2451,7 +2558,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE hospcode = '$hoscode'
+            WHERE hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'pp'
             and opdata.FundHolderID <> 'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
@@ -2465,7 +2572,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE hospcode = '$hoscode'
+            WHERE hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'pp'
             and opdata.dateserv between ':startDate' and ':endDate'
             and opdata.FundHolderID='ccccc'
@@ -2479,7 +2586,7 @@ ORDER BY q.cupcode, q.hospcode
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim,
             opdata.FundHolderID as fundHos
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'pp'
             and opdata.dateserv between ':startDate' and ':endDate'
             and opdata.FundHolderID not in ('10739','10740')
@@ -2493,7 +2600,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'pp'
             and opdata.dateserv between ':startDate' and ':endDate'
             and opdata.FundHolderID='10739'
@@ -2507,7 +2614,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and op_pp_type = 'pp'
             and opdata.dateserv between ':startDate' and ':endDate'
             and opdata.FundHolderID='10740'
@@ -2524,7 +2631,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.dateserv between ':startDate' and ':endDate'
             and op_pp_type = 'op'
             )as q
@@ -2537,7 +2644,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.FundHolderID <> 'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
             and op_pp_type = 'op'
@@ -2551,7 +2658,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.FundHolderID = 'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
             and op_pp_type = 'op'
@@ -2565,7 +2672,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.FundHolderID not in('10740','10739')
             and opdata.FundHolderID<>'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
@@ -2580,7 +2687,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.FundHolderID='10739'
             and opdata.FundHolderID<>'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
@@ -2595,7 +2702,7 @@ ORDER BY q.cupcode, q.hospcode
             case when(CAST(opdata.alltotal as DECIMAL(20,2)) >= 700) then 700
             when(CAST(opdata.alltotal as DECIMAL(20,2)) < 700) then opdata.alltotal else NULL end as claim
             FROM opdata
-            WHERE opdata.hospcode = '$hoscode'
+            WHERE opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.FundHolderID='10740'
             and opdata.FundHolderID<>'ccccc'
             and opdata.dateserv between ':startDate' and ':endDate'
@@ -2643,10 +2750,12 @@ ORDER BY q.cupcode, q.hospcode
             FROM opdata
             left join chospital2 on opdata.hospcode=chospital2.hospcode
             WHERE opdata.FundHolderID <> 'ccccc'
+            and opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.dateserv between ':startDate' and ':endDate'
             and opdata.seq not in(
                 SELECT DISTINCT opdata.seq FROM opdata
                 WHERE ($icd10CondOp)
+                and opdata.hospcode IN ($hospitalFacilityCodesSql)
                 and opdata.dateserv between ':startDate' and ':endDate'
             )
         ) as q
@@ -2665,6 +2774,7 @@ ORDER BY q.cupcode, q.hospcode
             left join chospital2 on opdata.hospcode=chospital2.hospcode
             WHERE ($icd10CondOp)
             and opdata.FundHolderID <> 'ccccc'
+            and opdata.hospcode IN ($hospitalFacilityCodesSql)
             and opdata.dateserv between ':startDate' and ':endDate'
         ) as q
         GROUP BY q.hospcode ORDER BY q.hospcode

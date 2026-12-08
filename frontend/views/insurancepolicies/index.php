@@ -57,6 +57,7 @@ table.db-table tfoot td { background: #00796b; color: #fff; font-weight: 700; }
 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px;">
     <div>
         <a href="<?= Url::to(['insurancepolicies/dashboard']) ?>" class="btn-back"> Dashboard<i class="fa fa-arrow-right"></i></a>
+        <a href="<?= Url::to(['insurancepolicies/report']) ?>" class="btn-back"> รายงานสรุปการขายบัตร<i class="fa fa-arrow-right"></i></a>
     </div>
     <div>
         <?= Html::beginForm(['insurancepolicies/clear-policies'], 'post', [
@@ -64,8 +65,7 @@ table.db-table tfoot td { background: #00796b; color: #fff; font-weight: 700; }
             'style' => 'display:inline',
         ]) ?>
         <?php 
-        // ตรวจสอบ hospcode ต้องไม่เท่ากับ 00064 ก่อนแสดงปุ่มล้างข้อมูล
-        if ($hoscode !== '00064') {
+        if (!Yii::$app->facilityAccess->isProvincialAdmin()) {
             echo Html::submitButton('<i class="fa fa-trash"></i> ล้างข้อมูลกรมธรรม์', ['class' => 'btn btn-danger']);
         }
         ?>

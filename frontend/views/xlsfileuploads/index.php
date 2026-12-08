@@ -6,7 +6,7 @@ use yii\helpers\Html;
 $types = require __DIR__ . '/_types.php';
 $this->title = 'รายการไฟล์นำเข้า';
 $this->params['breadcrumbs'][] = $this->title;
-$this->registerCssFile('@web/css/xls-import.css?v=2', ['depends' => ['dmstr\web\AdminLteAsset']]);
+$this->registerCssFile('@web/css/xls-import.css?v=2', ['depends' => ['frontend\assets\CfpsThemeAsset']]);
 ?>
 <div class="xls-import-page">
     <div class="xls-import-heading">
@@ -22,7 +22,7 @@ $this->registerCssFile('@web/css/xls-import.css?v=2', ['depends' => ['dmstr\web\
     </div>
     <section class="xls-import-card">
         <h2>ไฟล์ที่อัปโหลด</h2>
-        <p class="xls-import-muted">ค้นหาได้จากช่องใต้หัวตาราง และเลื่อนตารางด้านข้างเพื่อดูข้อมูลเพิ่มเติม</p>
+        <p class="xls-import-muted">แสดงเฉพาะไฟล์ของรหัสสถานบริการที่เข้าสู่ระบบ ค้นหาได้จากช่องใต้หัวตาราง และเลื่อนตารางด้านข้างเพื่อดูข้อมูลเพิ่มเติม</p>
         <div class="table-responsive">
             <?= GridView::widget([
                 'dataProvider' => $dataProvider,
@@ -55,6 +55,9 @@ $this->registerCssFile('@web/css/xls-import.css?v=2', ['depends' => ['dmstr\web\
                         'filter' => false,
                         'format' => 'raw',
                         'value' => static function ($model) {
+                            if ($model->typefileupload === 'fwfhealth') {
+                                return '<span class="xls-import-status">ยกเลิกการใช้งาน</span>';
+                            }
                             return (int)$model->importstatus === 0
                                 ? '<span class="xls-import-status is-pending">รอนำเข้า</span>'
                                 : '<span class="xls-import-status is-complete">นำเข้าแล้ว</span>';
@@ -79,18 +82,24 @@ $this->registerCssFile('@web/css/xls-import.css?v=2', ['depends' => ['dmstr\web\
                         'value' => function ($model) {
                             $actions = [];
                             if ((int)$model->importstatus === 0) {
-                                $actions[] = $this->render('_import_button', [
-                                    'model' => $model,
-                                    'buttonClass' => 'btn btn-primary btn-sm',
+                                $canImport = $model->typefileupload !== 'insurance'
+                                    || Yii::$app->user->can('manageOwnFacilityData');
+                                if ($canImport) {
+                                    $actions[] = $this->render('_import_button', [
+                                        'model' => $model,
+                                        'buttonClass' => 'btn btn-primary btn-sm',
+                                    ]);
+                                }
+                            }
+                            if ($model->typefileupload !== 'fwfhealth') {
+                                $actions[] = Html::a('เตรียมนำเข้าอีกครั้ง', ['reimport', 'id' => $model->xlsid], [
+                                    'class' => 'btn btn-default btn-sm',
+                                    'data' => [
+                                        'method' => 'post',
+                                        'confirm' => 'ยืนยันการเตรียมไฟล์เพื่อนำเข้าอีกครั้ง? การดำเนินการนี้ยังไม่นำเข้าข้อมูล',
+                                    ],
                                 ]);
                             }
-                            $actions[] = Html::a('เตรียมนำเข้าอีกครั้ง', ['reimport', 'id' => $model->xlsid], [
-                                'class' => 'btn btn-default btn-sm',
-                                'data' => [
-                                    'method' => 'post',
-                                    'confirm' => 'ยืนยันการเตรียมไฟล์เพื่อนำเข้าอีกครั้ง? การดำเนินการนี้ยังไม่นำเข้าข้อมูล',
-                                ],
-                            ]);
                             $actions[] = Html::a('ลบ', ['delete', 'id' => $model->xlsid], [
                                 'class' => 'btn btn-danger btn-sm',
                                 'data' => [

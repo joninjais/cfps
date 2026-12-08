@@ -7,7 +7,11 @@ use frontend\models\Insurancepolicies;
 use frontend\models\InsurancepoliciesSearch;
 use yii\web\Controller;
 use yii\web\NotFoundHttpException;
+use yii\web\BadRequestHttpException;
+use yii\web\ForbiddenHttpException;
 use yii\filters\VerbFilter;
+use yii\db\Expression;
+use yii\db\Query;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 
@@ -27,6 +31,7 @@ class InsurancepoliciesController extends BaseController
                 'actions' => [
                     'delete'          => ['POST'],
                     'clear-policies'  => ['POST'],
+                    'import'          => ['POST'],
                 ],
             ],
         ];
@@ -34,16 +39,20 @@ class InsurancepoliciesController extends BaseController
 
     public function actionClearPolicies()
     {
-        $session = Yii::$app->session;
-        $hoscode = $session['hoscode'];
-        $isAdmin = ($hoscode === '00064');
+        $isAdmin = $this->isProvincialAdmin();
 
         if ($isAdmin) {
-            $deleted = Yii::$app->db->createCommand('DELETE FROM insurance_policies')->execute();
+            Yii::$app->facilityAccess->requirePermission('manageInsurancePolicies');
+            $deleted = Yii::$app->db->createCommand()->delete(
+                'insurance_policies',
+                ['agency_code' => Yii::$app->facilityAccess->provincialFacilityCodes()]
+            )->execute();
         } else {
-            $deleted = Yii::$app->db->createCommand(
-                'DELETE FROM insurance_policies WHERE agency_code LIKE :hoscode'
-            )->bindValue(':hoscode', '%' . $hoscode . '%')->execute();
+            $codes = Yii::$app->facilityAccess->visibleFacilityCodes(true);
+            $deleted = Yii::$app->db->createCommand()->delete(
+                'insurance_policies',
+                ['agency_code' => $codes]
+            )->execute();
         }
 
         Yii::$app->session->addFlash('success', 'ลบข้อมูลกรมธรรม์สำเร็จ ' . $deleted . ' รายการ');
@@ -56,57 +65,84 @@ class InsurancepoliciesController extends BaseController
     public function actionDashboard()
     {
         $session = Yii::$app->session;
-        $hoscode = $session['hoscode'];
-        $isAdmin = ($hoscode === '00064');
+        $hoscode = trim((string)$session['hoscode']);
+        $isAdmin = $this->isProvincialAdmin();
+        if ($hoscode === '') {
+            throw new ForbiddenHttpException('ไม่พบรหัสหน่วยงานใน session');
+        }
 
-        $db = Yii::$app->db;
+        $today = new \DateTimeImmutable('today');
+        $currentFiscalYear = (int)$today->format('Y') + ((int)$today->format('n') >= 10 ? 1 : 0) + 543;
+        $yearParam = Yii::$app->request->get('fiscal_year', (string)$currentFiscalYear);
+        $monthParam = Yii::$app->request->get('month', '');
+        $allParam = Yii::$app->request->get('all', '');
+        $agencyParam = Yii::$app->request->get('agency', '');
+        if (!is_string($yearParam) || !preg_match('/^\d{4,5}$/D', $yearParam)
+            || (int)$yearParam < 2444 || (int)$yearParam > 10541
+            || !is_string($monthParam) || ($monthParam !== '' && !preg_match('/^(?:[1-9]|1[0-2])$/D', $monthParam))
+            || !is_string($allParam) || !in_array($allParam, ['', '1'], true)
+            || ($allParam === '1' && $monthParam !== '')) {
+            throw new BadRequestHttpException('ปีงบประมาณหรือเดือนที่เลือกไม่ถูกต้อง');
+        }
+        if (!is_string($agencyParam) || mb_strlen($agencyParam) > 20) {
+            throw new BadRequestHttpException('รหัสหน่วยงานไม่ถูกต้อง');
+        }
+        if (!$isAdmin && $agencyParam !== '') {
+            throw new ForbiddenHttpException('ไม่มีสิทธิ์เลือกหน่วยงานอื่น');
+        }
+        $agencies = [];
+        $agencyCodes = $isAdmin
+            ? Yii::$app->facilityAccess->provincialFacilityCodes()
+            : Yii::$app->facilityAccess->visibleFacilityCodes();
+        if ($isAdmin) {
+            $agencyRows = (new Query())->select([
+                'agency_code',
+                'agency_name' => new Expression('MAX(agency_name)'),
+            ])->from('insurance_policies')
+                ->where(['agency_code' => $agencyCodes])
+                ->andWhere(['<>', 'agency_code', ''])
+                ->groupBy('agency_code')
+                ->orderBy(['agency_code' => SORT_ASC])->all();
+            foreach ($agencyRows as $agencyRow) {
+                $code = $agencyRow['agency_code'];
+                $agencies[$code] = $code . ($agencyRow['agency_name'] ? ' - ' . $agencyRow['agency_name'] : '');
+            }
+            if ($agencyParam !== '' && !array_key_exists($agencyParam, $agencies)) {
+                throw new BadRequestHttpException('ไม่พบหน่วยงานที่เลือก');
+            }
+        }
+        $fiscalYear = (int)$yearParam;
+        $month = $monthParam === '' ? null : (int)$monthParam;
+        $showAll = $allParam === '1';
+        $year = $fiscalYear - 543;
+        $start = null;
+        $end = null;
+        if (!$showAll) {
+            $start = $month === null
+                ? new \DateTimeImmutable(sprintf('%04d-10-01', $year - 1))
+                : new \DateTimeImmutable(sprintf('%04d-%02d-01', $year - ($month >= 10 ? 1 : 0), $month));
+            $end = $month === null ? $start->modify('+1 year') : $start->modify('+1 month');
+        }
 
-        // สรุปรวมทั้งหมด
-        $totalQuery = $db->createCommand("
-            SELECT COUNT(*) AS cnt, COALESCE(SUM(card_price), 0) AS total_amount
-            FROM insurance_policies
-            " . ($isAdmin ? "" : "WHERE agency_code LIKE :hoscode")
-        );
-        if (!$isAdmin) $totalQuery->bindValue(':hoscode', '%' . $hoscode . '%');
-        $totals = $totalQuery->queryOne();
-
-        // นับแยกตามราคาบัตร
-        $byPriceQuery = $db->createCommand("
-            SELECT card_price, COUNT(*) AS cnt, COALESCE(SUM(card_price), 0) AS total_amount,
-                   policy_status
-            FROM insurance_policies
-            " . ($isAdmin ? "" : "WHERE agency_code LIKE :hoscode") . "
-            GROUP BY card_price, policy_status
-            ORDER BY card_price, policy_status
-        ");
-        if (!$isAdmin) $byPriceQuery->bindValue(':hoscode', '%' . $hoscode . '%');
-        $byPrice = $byPriceQuery->queryAll();
-
-        // นับแยกตามหน่วยงาน + ราคาบัตร
-        $byAgencyQuery = $db->createCommand("
-            SELECT agency_code, agency_name, card_price, COUNT(*) AS cnt,
-                   COALESCE(SUM(card_price), 0) AS total_amount
-            FROM insurance_policies
-            " . ($isAdmin ? "" : "WHERE agency_code LIKE :hoscode") . "
-            GROUP BY agency_code, agency_name, card_price
-            ORDER BY agency_name, card_price
-        ");
-        if (!$isAdmin) $byAgencyQuery->bindValue(':hoscode', '%' . $hoscode . '%');
-        $byAgency = $byAgencyQuery->queryAll();
-
-        // นับแยกตามเดือน/ปี ที่ซื้อ
-        $byMonthQuery = $db->createCommand("
-            SELECT DATE_FORMAT(purchase_date, '%Y-%m') AS ym,
-                   COUNT(*) AS cnt,
-                   COALESCE(SUM(card_price), 0) AS total_amount
-            FROM insurance_policies
-            " . ($isAdmin ? "WHERE purchase_date IS NOT NULL" : "WHERE agency_code LIKE :hoscode AND purchase_date IS NOT NULL") . "
-            GROUP BY ym
-            ORDER BY ym DESC
-            LIMIT 24
-        ");
-        if (!$isAdmin) $byMonthQuery->bindValue(':hoscode', '%' . $hoscode . '%');
-        $byMonth = $byMonthQuery->queryAll();
+        $baseQuery = (new Query())->from('insurance_policies');
+        $baseQuery->andWhere(['agency_code' => $agencyCodes]);
+        if ($isAdmin && $agencyParam !== '') {
+            $baseQuery->andWhere(['agency_code' => $agencyParam]);
+        }
+        if ($start !== null) {
+            $baseQuery->andWhere(['>=', 'purchase_date', $start->format('Y-m-d')])
+                ->andWhere(['<', 'purchase_date', $end->format('Y-m-d')]);
+        }
+        $aggregates = ['cnt' => new Expression('COUNT(*)'), 'total_amount' => new Expression('COALESCE(SUM(card_price), 0)')];
+        $totals = (clone $baseQuery)->select($aggregates)->one();
+        $byPrice = (clone $baseQuery)->select(array_merge(['card_price', 'policy_status'], $aggregates))
+            ->groupBy(['card_price', 'policy_status'])->orderBy(['card_price' => SORT_ASC, 'policy_status' => SORT_ASC])->all();
+        $byAgency = (clone $baseQuery)->select(array_merge(['agency_code', 'agency_name', 'card_price'], $aggregates))
+            ->groupBy(['agency_code', 'agency_name', 'card_price'])->orderBy(['agency_name' => SORT_ASC, 'card_price' => SORT_ASC])->all();
+        $byMonth = (clone $baseQuery)
+            ->select(array_merge(['ym' => new Expression("DATE_FORMAT(purchase_date, '%Y-%m')")], $aggregates))
+            ->andWhere(['not', ['purchase_date' => null]])
+            ->groupBy('ym')->orderBy(['ym' => SORT_DESC])->limit(24)->all();
 
         return $this->render('dashboard', [
             'totals'    => $totals,
@@ -114,7 +150,201 @@ class InsurancepoliciesController extends BaseController
             'byAgency'  => $byAgency,
             'byMonth'   => $byMonth,
             'isAdmin'   => $isAdmin,
+            'agencies' => $agencies,
+            'selectedAgency' => $agencyParam,
+            'fiscalYear' => $fiscalYear,
+            'currentFiscalYear' => $currentFiscalYear,
+            'month' => $month,
+            'showAll' => $showAll,
+            'start' => $start,
+            'end' => $end,
         ]);
+    }
+
+    /**
+     * รายงานสรุปการขายบัตร แยกตามหน่วยบริการ (CUP) และราคาบัตร พร้อมการจัดสรรเงิน (จากตาราง fwfdatabase)
+     * ตัวกรอง date1/date2 เป็น พ.ศ. เหมือนหน้าแรก; export=1 ส่งออกเป็น Excel
+     */
+    public function actionReport()
+    {
+        $hoscode = trim((string)Yii::$app->session['hoscode']);
+        if ($hoscode === '') {
+            throw new ForbiddenHttpException('ไม่พบรหัสหน่วยงานใน session');
+        }
+
+        $request = Yii::$app->request;
+        $today = new \DateTimeImmutable('today');
+        $date1 = $request->get('date1', '');
+        $date2 = $request->get('date2', '');
+        if (!is_string($date1) || !is_string($date2)) {
+            throw new BadRequestHttpException('ช่วงวันที่ไม่ถูกต้อง');
+        }
+        if ($date1 === '' && $date2 === '') {
+            $fy = (int)$today->format('Y') + ((int)$today->format('n') >= 10 ? 1 : 0);
+            $start = new \DateTimeImmutable(($fy - 1) . '-10-01');
+            $end = new \DateTimeImmutable($fy . '-09-30');
+        } else {
+            $start = $this->parseThaiDate($date1);
+            $end = $this->parseThaiDate($date2);
+            if ($start > $end) {
+                throw new BadRequestHttpException('วันที่เริ่มต้นต้องไม่เกินวันที่สิ้นสุด');
+            }
+        }
+
+        $visible = $this->isProvincialAdmin()
+            ? Yii::$app->facilityAccess->provincialFacilityCodes()
+            : Yii::$app->facilityAccess->visibleFacilityCodes();
+
+        $hospitals = (new Query())->select(['hospcode', 'hosname'])->from('chospital2')
+            ->where(['provcode' => '82'])
+            ->andWhere('hospcode = cupcode')
+            ->andWhere(['<>', 'hospcode', '00064'])
+            ->andWhere(['hospcode' => $visible])
+            ->orderBy(['hospcode' => SORT_ASC])->all();
+
+        $cards = (new Query())->select(['card_id', 'description', 'price' => new Expression('CAST(price AS DECIMAL(10,2))')])
+            ->from('card')->orderBy(['price' => SORT_ASC, 'card_id' => SORT_ASC])->all();
+
+        $sum = static fn(string $col) => new Expression("COALESCE(SUM($col), 0)");
+        $rows = (new Query())->select([
+            'FundHolderID',
+            'card_price',
+            'cnt' => new Expression('COUNT(*)'),
+            'amount' => $sum('card_price'),
+            'unit' => $sum('claim'),
+            'pp' => $sum('pp'),
+            'man_ssj' => $sum('man_ssj'),
+            'hc_sp' => $sum('hc_sp'),
+            'man_sp' => $sum('man_sp'),
+        ])->from('fwfdatabase')
+            ->where(['FundHolderID' => array_column($hospitals, 'hospcode')])
+            ->andWhere(['>=', 'regisdate', $start->format('Y-m-d')])
+            ->andWhere(['<=', 'regisdate', $end->format('Y-m-d')])
+            ->groupBy(['FundHolderID', 'card_price'])->all();
+
+        $priceToCard = [];
+        foreach ($cards as $c) {
+            $priceToCard[number_format((float)$c['price'], 2, '.', '')] = (int)$c['card_id'];
+        }
+        $data = [];
+        foreach ($rows as $r) {
+            $cid = $priceToCard[number_format((float)$r['card_price'], 2, '.', '')] ?? 0;
+            $d = &$data[$r['FundHolderID']];
+            $d['cards'][$cid] = ($d['cards'][$cid] ?? 0) + (int)$r['cnt'];
+            foreach (['amount', 'unit', 'pp', 'man_ssj', 'hc_sp', 'man_sp'] as $k) {
+                $d[$k] = ($d[$k] ?? 0) + (float)$r[$k];
+            }
+            unset($d);
+        }
+
+        if ($request->get('export') === '1') {
+            return $this->exportReport($hospitals, $cards, $data, $start, $end);
+        }
+
+        return $this->render('report', [
+            'hospitals' => $hospitals,
+            'cards' => $cards,
+            'data' => $data,
+            'start' => $start,
+            'end' => $end,
+        ]);
+    }
+
+    /** แปลงวันที่ พ.ศ. (yyyy-mm-dd หรือ yyyy/mm/dd) เป็น DateTimeImmutable (ค.ศ.) */
+    private function parseThaiDate(string $value): \DateTimeImmutable
+    {
+        if (!preg_match('#^(\d{4})[-/](\d{2})[-/](\d{2})$#D', $value, $m)) {
+            throw new BadRequestHttpException('รูปแบบวันที่ไม่ถูกต้อง');
+        }
+        $year = (int)$m[1] - 543;
+        if ($year < 1 || !checkdate((int)$m[2], (int)$m[3], $year)) {
+            throw new BadRequestHttpException('วันที่ไม่ถูกต้อง');
+        }
+        return new \DateTimeImmutable(sprintf('%04d-%02d-%02d', $year, $m[2], $m[3]));
+    }
+
+    private function exportReport(array $hospitals, array $cards, array $data, \DateTimeImmutable $start, \DateTimeImmutable $end)
+    {
+        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $ws = $spreadsheet->getActiveSheet();
+        $ws->setTitle('สรุปการขายบัตร');
+        $thai = static fn(\DateTimeImmutable $d) => $d->format('d/m/') . ((int)$d->format('Y') + 543);
+
+        $ws->setCellValueExplicit('A1', 'รายงานสรุปการขายบัตรต่างด้าว', \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        $ws->setCellValueExplicit('A2', 'วันที่เริ่มงวด ' . $thai($start) . ' - ' . $thai($end), \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+
+        $headers = ['ลำดับ', 'รหัส', 'หน่วยบริการ'];
+        foreach ($cards as $c) {
+            $headers[] = number_format((float)$c['price']);
+        }
+        $headers = array_merge($headers, [
+            'อื่นๆ', 'รวม (ใบ)', 'รวมเงิน (บาท)', 'หน่วยบริการ (Claim)',
+            'สสจ. PP', 'สสจ. บริหาร', 'สป. HC', 'สป. บริหาร',
+        ]);
+        $colIds = array_merge(array_map('intval', array_column($cards, 'card_id')), [0]);
+        $moneyKeys = ['amount', 'unit', 'pp', 'man_ssj', 'hc_sp', 'man_sp'];
+
+        $hr = 4;
+        foreach ($headers as $i => $h) {
+            $ws->setCellValueExplicit([$i + 1, $hr], (string)$h, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        }
+
+        $tot = array_fill_keys($moneyKeys, 0);
+        $totCards = [];
+        $totCount = 0;
+        $row = $hr;
+        foreach ($hospitals as $i => $h) {
+            $row++;
+            $d = $data[$h['hospcode']] ?? [];
+            $col = 1;
+            $ws->setCellValue([$col++, $row], $i + 1);
+            $ws->setCellValueExplicit([$col++, $row], (string)$h['hospcode'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            $ws->setCellValueExplicit([$col++, $row], (string)$h['hosname'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+            foreach ($colIds as $cid) {
+                $n = $d['cards'][$cid] ?? 0;
+                $totCards[$cid] = ($totCards[$cid] ?? 0) + $n;
+                $ws->setCellValue([$col++, $row], $n);
+            }
+            $count = array_sum($d['cards'] ?? []);
+            $totCount += $count;
+            $ws->setCellValue([$col++, $row], $count);
+            foreach ($moneyKeys as $k) {
+                $tot[$k] += $d[$k] ?? 0;
+                $ws->setCellValue([$col++, $row], $d[$k] ?? 0);
+            }
+        }
+        $row++;
+        $col = 1;
+        $ws->setCellValueExplicit([3, $row], 'รวมทั้งหมด', \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+        $col = 4;
+        foreach ($colIds as $cid) {
+            $ws->setCellValue([$col++, $row], $totCards[$cid] ?? 0);
+        }
+        $ws->setCellValue([$col++, $row], $totCount);
+        foreach ($moneyKeys as $k) {
+            $ws->setCellValue([$col++, $row], $tot[$k]);
+        }
+
+        $lastCol = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($headers));
+        $ws->getStyle("A{$hr}:{$lastCol}{$hr}")->getFont()->setBold(true);
+        $ws->getStyle("A{$row}:{$lastCol}{$row}")->getFont()->setBold(true);
+        $ws->getStyle('A1')->getFont()->setBold(true)->setSize(14);
+        $moneyStart = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($headers) - 5);
+        $ws->getStyle("{$moneyStart}" . ($hr + 1) . ":{$lastCol}{$row}")->getNumberFormat()->setFormatCode('#,##0.00');
+        for ($i = 1; $i <= count($headers); $i++) {
+            $ws->getColumnDimensionByColumn($i)->setAutoSize(true);
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'rpt');
+        (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet))->save($tmp);
+        $content = file_get_contents($tmp);
+        unlink($tmp);
+
+        return Yii::$app->response->sendContentAsFile(
+            $content,
+            'fwf_card_sales_' . $start->format('Ymd') . '_' . $end->format('Ymd') . '.xlsx',
+            ['mimeType' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
+        );
     }
 
     /**
@@ -153,15 +383,14 @@ class InsurancepoliciesController extends BaseController
 
     public function actionImport($id)
     {
+        Yii::$app->facilityAccess->requirePermission('manageOwnFacilityData');
+
         $params = Yii::$app->request->get();
         $xlsid = (int)($params['id'] ?? $id);
         if (empty($xlsid)) {
             Yii::$app->session->addFlash('error', 'ไม่พบรหัสไฟล์นำเข้า');
             return $this->redirect(['insurancepolicies/index']);
         }
-
-        $stimpdat = date('Y-m-d H:i:s');
-        Yii::$app->db->createCommand()->update('xlsfileuploads', ['startdatetime' => $stimpdat], 'xlsid = :id', [':id' => $xlsid])->execute();
 
         $xlsdata = (new \yii\db\Query())
             ->from('xlsfileuploads')
@@ -172,6 +401,17 @@ class InsurancepoliciesController extends BaseController
             Yii::$app->session->addFlash('error', 'ไม่พบข้อมูลไฟล์ที่ต้องการนำเข้า');
             return $this->redirect(['insurancepolicies/index']);
         }
+        $ownershipError = $this->checkImportOwnership($xlsdata, []);
+        if ($ownershipError !== null || $xlsdata['typefileupload'] !== 'insurance') {
+            Yii::$app->session->addFlash('error', $ownershipError ?? 'ประเภทไฟล์ไม่รองรับการนำเข้ากรมธรรม์');
+            return $this->redirect(['insurancepolicies/index']);
+        }
+
+        Yii::$app->db->createCommand()->update(
+            'xlsfileuploads',
+            ['startdatetime' => date('Y-m-d H:i:s')],
+            ['xlsid' => $xlsid]
+        )->execute();
 
         $file = Yii::getAlias('@webroot') . '/uploads/' . $xlsdata['exsfile'];
         if (!is_file($file)) {
@@ -210,7 +450,7 @@ class InsurancepoliciesController extends BaseController
         $duplicates = 0;
         $skipped = 0;
 
-        // ตรวจสอบ format ไฟล์จาก header row: ถ้า col 11 = "วัน/เดือน/ปี เกิด" คือ format ใหม่ (44 คอลัมน์ A-AR)
+        // รูปแบบใหม่มีข้อมูลวันเกิด ที่อยู่ และการจัดสรรเงินเพิ่มจากรูปแบบเดิม
         $isNewFormat = false;
         if ($headerRow > 0) {
             $headerCols = $sheet->rangeToArray('A' . $headerRow . ':AR' . $headerRow, null, true, true, false);
@@ -221,7 +461,7 @@ class InsurancepoliciesController extends BaseController
         $transaction = Yii::$app->db->beginTransaction();
         try {
             for ($row = $startRow; $row <= $highestRow; $row++) {
-                $cols = $sheet->rangeToArray('A' . $row . ':AR' . $row, null, true, true, false);
+                $cols = $sheet->rangeToArray('A' . $row . ':AV' . $row, null, true, true, false);
                 $rowData = $cols[0] ?? [];
 
                 $agencyCode = $this->normalizeText($rowData[0] ?? null);
@@ -237,11 +477,11 @@ class InsurancepoliciesController extends BaseController
                 $ethnicity = $this->normalizeText($rowData[10] ?? null);
 
                 if ($isNewFormat) {
-                    // Format ใหม่ (44 คอลัมน์ A-AR): มีคอลัมน์วันเกิด, อายุ, ที่อยู่, เลขอ้างอิง แทรกเข้ามา
+                    // รูปแบบใหม่: A-AR หรือ A-AV เมื่อมีข้อมูลนายจ้าง
                     $hnCode        = $this->normalizeText($rowData[13] ?? null);
-                    $purchaseDate  = $this->parseExcelDate($rowData[22] ?? null);
-                    $effectiveDate = $this->parseExcelDate($rowData[23] ?? null);
-                    $expiryDate    = $this->parseExcelDate($rowData[24] ?? null);
+                    $purchaseDate  = $this->parsePolicyDate($rowData[22] ?? null);
+                    $effectiveDate = $this->parsePolicyDate($rowData[23] ?? null);
+                    $expiryDate    = $this->parsePolicyDate($rowData[24] ?? null);
                     $policyStatus  = $this->normalizeText($rowData[25] ?? null);
                     $cardPrice     = $this->parseDecimal($rowData[27] ?? null);
                     $coveragePeriod    = $this->normalizeText($rowData[35] ?? null);
@@ -256,9 +496,9 @@ class InsurancepoliciesController extends BaseController
                 } else {
                     // Format เดิม (26 คอลัมน์ A-Z)
                     $hnCode        = $this->normalizeText($rowData[11] ?? null);
-                    $purchaseDate  = $this->parseExcelDate($rowData[12] ?? null);
-                    $effectiveDate = $this->parseExcelDate($rowData[13] ?? null);
-                    $expiryDate    = $this->parseExcelDate($rowData[14] ?? null);
+                    $purchaseDate  = $this->parsePolicyDate($rowData[12] ?? null);
+                    $effectiveDate = $this->parsePolicyDate($rowData[13] ?? null);
+                    $expiryDate    = $this->parsePolicyDate($rowData[14] ?? null);
                     $policyStatus  = $this->normalizeText($rowData[15] ?? null);
                     $cardPrice     = $this->parseDecimal($rowData[16] ?? null);
                     $coveragePeriod    = $this->normalizeText($rowData[17] ?? null);
@@ -281,6 +521,16 @@ class InsurancepoliciesController extends BaseController
                     continue;
                 }
 
+                if ($agencyCode !== null) {
+                    $agencyCode = trim($agencyCode);
+                    if (ctype_digit($agencyCode)) {
+                        $agencyCode = str_pad($agencyCode, 5, '0', STR_PAD_LEFT);
+                    }
+                    if (!Yii::$app->facilityAccess->canAccessFacility($agencyCode, true)) {
+                        throw new \RuntimeException('รหัสหน่วยบริการอยู่นอกขอบเขตจังหวัดในแถว ' . $row);
+                    }
+                }
+
                 if ($cardPrice === null || $cardPrice == 0) {
                     $skipped++;
                     continue;
@@ -289,7 +539,7 @@ class InsurancepoliciesController extends BaseController
                 if (!empty($fCode)) {
                     $isDuplicate = (new \yii\db\Query())
                         ->from('insurance_policies')
-                        ->where(['f_code' => $fCode])
+                        ->where(['f_code' => $fCode, 'effective_date' => $effectiveDate])
                         ->exists();
                 } else {
                     $duplicateCondition = [
@@ -341,6 +591,47 @@ class InsurancepoliciesController extends BaseController
                     'mother_alien_ref_id' => $motherAlienRefId,
                     'mother_full_name' => $motherFullName,
                 ];
+
+                if ($isNewFormat) {
+                    $birthDate = $this->parsePolicyDate($rowData[11] ?? null);
+                    if ($this->normalizeText($rowData[11] ?? null) !== null && $birthDate === null) {
+                        throw new \RuntimeException('วันเกิดไม่ถูกต้องในแถว ' . $row);
+                    }
+                    $insertData += [
+                        'birth_date' => $birthDate,
+                        'age_at_purchase' => $this->normalizeText($rowData[12] ?? null),
+                        'house_no' => $this->normalizeText($rowData[14] ?? null),
+                        'village_no' => $this->normalizeText($rowData[15] ?? null),
+                        'alley' => $this->normalizeText($rowData[16] ?? null),
+                        'road' => $this->normalizeText($rowData[17] ?? null),
+                        'address_province' => $this->normalizeText($rowData[18] ?? null),
+                        'subdistrict' => $this->normalizeText($rowData[19] ?? null),
+                        'district' => $this->normalizeText($rowData[20] ?? null),
+                        'postal_code' => $this->normalizeText($rowData[21] ?? null),
+                        'reference_no' => $this->normalizeText($rowData[26] ?? null),
+                        'occupation' => $this->normalizeText($rowData[44] ?? null),
+                        'employer_name' => $this->normalizeText($rowData[45] ?? null),
+                        'employer_address' => $this->normalizeText($rowData[46] ?? null),
+                        'employer_phone' => $this->normalizeText($rowData[47] ?? null),
+                    ];
+                    $allocationColumns = [
+                        28 => 'allocation_service_unit',
+                        29 => 'allocation_provincial_pp',
+                        30 => 'allocation_provincial_admin',
+                        31 => 'allocation_provincial_total',
+                        32 => 'allocation_central_hc',
+                        33 => 'allocation_central_admin',
+                        34 => 'allocation_central_total',
+                    ];
+                    foreach ($allocationColumns as $index => $column) {
+                        $value = $rowData[$index] ?? null;
+                        $amount = $this->parseDecimal($value);
+                        if ($this->normalizeText($value) !== null && $amount === null) {
+                            throw new \RuntimeException('ยอดจัดสรรไม่ถูกต้องในแถว ' . $row . ' คอลัมน์ ' . \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($index + 1));
+                        }
+                        $insertData[$column] = $amount;
+                    }
+                }
 
                 Yii::$app->db->createCommand()->insert('insurance_policies', $insertData)->execute();
 
@@ -450,7 +741,7 @@ class InsurancepoliciesController extends BaseController
         return is_numeric($text) ? (float)$text : null;
     }
 
-    private function parseExcelDate($value)
+    private function parsePolicyDate($value)
     {
         if ($value === null || $value === '') {
             return null;
@@ -492,8 +783,21 @@ class InsurancepoliciesController extends BaseController
     {
         $model = new Insurancepolicies();
 
-        if ($model->load(Yii::$app->request->post()) && $model->save()) {
-            return $this->redirect(['view', 'id' => $model->id]);
+        if ($model->load(Yii::$app->request->post())) {
+            if (!$this->isProvincialAdmin()) {
+                $model->agency_code = trim((string)Yii::$app->session->get('hoscode'));
+                $model->agency_name = (string)(new Query())
+                    ->select('hosname')
+                    ->from('chospital2')
+                    ->where(['hospcode' => $model->agency_code])
+                    ->scalar();
+            } elseif (!Yii::$app->facilityAccess->canAccessFacility((string)$model->agency_code, true)) {
+                throw new ForbiddenHttpException('ไม่มีสิทธิ์จัดการข้อมูลหน่วยบริการนี้');
+            }
+
+            if ($model->save()) {
+                return $this->redirect(['view', 'id' => $model->id]);
+            }
         }
 
         return $this->render('create', [
@@ -510,10 +814,18 @@ class InsurancepoliciesController extends BaseController
      */
     public function actionUpdate($id)
     {
-        $model = $this->findModel($id);
+        $model = $this->findModel($id, true);
 
-        if ($model->load(Yii::$app->request->post()) && $model->save()) {
-            return $this->redirect(['view', 'id' => $model->id]);
+        if ($model->load(Yii::$app->request->post())) {
+            if (!$this->isProvincialAdmin()) {
+                $model->agency_code = trim((string)Yii::$app->session->get('hoscode'));
+            } elseif (!Yii::$app->facilityAccess->canAccessFacility((string)$model->agency_code, true)) {
+                throw new ForbiddenHttpException('ไม่มีสิทธิ์จัดการข้อมูลหน่วยบริการนี้');
+            }
+
+            if ($model->save()) {
+                return $this->redirect(['view', 'id' => $model->id]);
+            }
         }
 
         return $this->render('update', [
@@ -530,7 +842,11 @@ class InsurancepoliciesController extends BaseController
      */
     public function actionDelete($id)
     {
-        $this->findModel($id)->delete();
+        $model = $this->findModel($id, true);
+        if (!$model->delete()) {
+            Yii::error('ไม่สามารถลบกรมธรรม์ id=' . $model->id, __METHOD__);
+            throw new \yii\web\ServerErrorHttpException('ลบข้อมูลไม่สำเร็จ');
+        }
 
         return $this->redirect(['index']);
     }
@@ -542,10 +858,12 @@ class InsurancepoliciesController extends BaseController
      * @return Insurancepolicies the loaded model
      * @throws NotFoundHttpException if the model cannot be found
      */
-    protected function findModel($id)
+    protected function findModel($id, bool $forWrite = false)
     {
         if (($model = Insurancepolicies::findOne($id)) !== null) {
-            return $model;
+            if (Yii::$app->facilityAccess->canAccessFacility((string)$model->agency_code, $forWrite)) {
+                return $model;
+            }
         }
 
         throw new NotFoundHttpException('The requested page does not exist.');

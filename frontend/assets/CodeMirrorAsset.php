@@ -6,14 +6,11 @@ use yii\web\AssetBundle;
 
 class CodeMirrorAsset extends AssetBundle
 {
-    public $basePath = '@webroot/vendor/codemirror-5.65.16';
-    public $baseUrl = '@web/vendor/codemirror-5.65.16';
+    public $sourcePath = '@vendor/almasaeed2010/adminlte/bower_components/ckeditor/samples/toolbarconfigurator/lib/codemirror';
     public $css = [
-        'lib/codemirror.css',
-        'theme/eclipse.css',
+        'codemirror.css',
     ];
     public $js = [
-        'lib/codemirror.js',
-        'mode/sql/sql.js',
+        'codemirror.js',
     ];
 }

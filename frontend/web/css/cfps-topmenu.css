@@ -1,0 +1,131 @@
+.cfps-has-topmenu > .wrapper {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+}
+
+.cfps-has-topmenu .cfps-sticky-top {
+    position: sticky;
+    top: 0;
+    z-index: 1100;
+}
+
+.cfps-topmenu {
+    background: #fff;
+    border-bottom: 1px solid #dfe9e1;
+    box-shadow: 0 2px 8px rgba(25, 75, 43, .08);
+}
+
+.cfps-topmenu__inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-height: 52px;
+    padding: 6px 20px;
+}
+
+.cfps-nav-group {
+    position: relative;
+}
+
+.cfps-nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 38px;
+    padding: 7px 12px;
+    color: #30583b;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: background-color .15s ease;
+}
+
+.cfps-nav-toggle .fa {
+    color: #2e7d48;
+}
+
+.cfps-topmenu a.cfps-nav-toggle,
+.cfps-topmenu a.cfps-nav-toggle:hover,
+.cfps-topmenu a.cfps-nav-toggle:focus {
+    text-decoration: none;
+}
+
+.cfps-nav-toggle:hover,
+.cfps-nav-group.open > .cfps-nav-toggle {
+    color: #1d6035;
+    background: #f0f7f1;
+}
+
+.cfps-nav-toggle:focus-visible,
+.cfps-nav-menu a:focus-visible {
+    outline: 3px solid rgba(46, 125, 72, .35);
+    outline-offset: 2px;
+}
+
+.cfps-nav-menu {
+    min-width: 300px;
+    max-width: min(420px, 92vw);
+    margin-top: 4px;
+    padding: 6px;
+    border: 1px solid #e1e9e2;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(25, 75, 43, .14);
+}
+
+.cfps-nav-menu > li > a {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 8px 10px;
+    color: #30583b;
+    border-radius: 9px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: normal;
+}
+
+.cfps-nav-menu > li > a > .fa {
+    display: inline-flex;
+    flex: 0 0 34px;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    color: #2e7d48;
+    background: #f0f7f1;
+    border-radius: 8px;
+    font-size: 15px;
+}
+
+.cfps-nav-menu > li > a > span {
+    min-width: 0;
+}
+
+.cfps-nav-menu small {
+    display: block;
+    margin-top: 2px;
+    color: #7a857d;
+    font-size: 11px;
+    font-weight: 400;
+}
+
+.cfps-nav-menu > li > a:hover,
+.cfps-nav-menu > li > a:focus {
+    color: #1d6035;
+    background: #f5faf6;
+    text-decoration: none;
+}
+
+@media (max-width: 767px) {
+    .cfps-topmenu__inner {
+        padding: 6px 10px;
+    }
+
+    .cfps-nav-menu {
+        min-width: 260px;
+    }
+}
