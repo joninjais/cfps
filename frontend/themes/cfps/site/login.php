@@ -57,6 +57,31 @@ $this->registerJsFile('@web/js/cfps-login.js?v=' . $jsVer, ['position' => \yii\w
 
             <?php ActiveForm::end(); ?>
 
+            <?php
+            $socialButtons = [
+                'google' => ['fa-google', 'Google'],
+                'facebook' => ['fa-facebook', 'Facebook'],
+            ];
+            $enabledSocial = array_filter(
+                $socialButtons,
+                fn($p) => \backend\components\OAuthVerifier::config($p) !== null,
+                ARRAY_FILTER_USE_KEY
+            );
+            ?>
+            <?php if ($enabledSocial): ?>
+                <div class="cfps-social-login">
+                    <div class="cfps-social-divider"><span>หรือเข้าสู่ระบบด้วย</span></div>
+                    <div class="cfps-social-buttons">
+                        <?php foreach ($enabledSocial as $p => [$icon, $label]): ?>
+                            <?= Html::a("<i class=\"fa $icon\"></i> $label", ['/site/social-start', 'provider' => $p], [
+                                'class' => 'btn cfps-social-btn cfps-social-' . $p,
+                                'title' => 'เข้าสู่ระบบด้วย ' . $label,
+                            ]) ?>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php endif; ?>
+
             <?php if (is_file(Yii::getAlias('@frontend/views/site/_registration-link.php'))): ?>
                 <div style="margin-top: 14px;">
                     <?= $this->render('@frontend/views/site/_registration-link') ?>

@@ -20,7 +20,9 @@ return [
         'request' => [
             'csrfParam' => '_csrf-backend',
             'csrfCookie' => ['httpOnly' => true, 'secure' => $isHttps],
+            'parsers' => ['application/json' => 'yii\web\JsonParser'],
         ],
+        'facilityAccess' => ['class' => 'frontend\components\FacilityAccess'],
         'user' => [
             'identityClass' => 'common\models\User',
             'enableAutoLogin' => true,
@@ -43,14 +45,22 @@ return [
         'errorHandler' => [
             'errorAction' => 'site/error',
         ],
-        /*
         'urlManager' => [
             'enablePrettyUrl' => true,
             'showScriptName' => false,
             'rules' => [
+                'OPTIONS api/auth/<action:\w+>' => 'api-auth/options',
+                'api/docs' => 'api-docs/index',
+                'api/docs/openapi' => 'api-docs/spec',
+                'POST api/auth/login' => 'api-auth/login',
+                'POST api/auth/me' => 'api-auth/me',
+                'POST api/auth/social/login' => 'api-auth/social-login',
+                'POST api/auth/social/link' => 'api-auth/social-link',
+                'POST api/auth/social/links' => 'api-auth/social-links',
+                'POST api/auth/social/unlink' => 'api-auth/social-unlink',
+                'POST api/auth/logout' => 'api-auth/logout',
             ],
         ],
-        */
     ],
     'params' => $params,
 ];

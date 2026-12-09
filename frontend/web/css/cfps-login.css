@@ -212,3 +212,12 @@
     border-color: #00897b;
     text-decoration: none;
 }
+
+.cfps-social-login { margin-top: 16px; }
+.cfps-social-divider { text-align: center; border-top: 1px solid #dce3ee; margin-bottom: 12px; height: 0; }
+.cfps-social-divider span { position: relative; top: -10px; background: #fff; padding: 0 10px; color: #6b7a90; font-size: 13px; }
+.cfps-social-buttons { display: flex; gap: 10px; }
+.cfps-social-btn { flex: 1; border: 1.5px solid #dce3ee; border-radius: 6px; padding: 9px 12px; font-weight: 600; background: #fff; color: #333; }
+.cfps-social-btn:hover, .cfps-social-btn:focus { background: #f5f7fb; text-decoration: none; color: #333; }
+.cfps-social-google .fa { color: #db4437; }
+.cfps-social-facebook .fa { color: #1877f2; }

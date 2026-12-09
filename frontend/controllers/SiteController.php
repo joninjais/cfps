@@ -18,6 +18,8 @@ use frontend\models\User;
 use frontend\models\Fwfdatabase;
 use frontend\models\LoginHistory;
 use frontend\components\RegistrationWindow;
+use backend\components\OAuthVerifier;
+use backend\models\UserSocial;
 use yii\web\NotFoundHttpException;
 
 /**
@@ -47,6 +49,7 @@ class SiteController extends BaseController
                 'actions' => [
                     'logout' => ['post'],
                     'registration-status' => ['get'],
+                    'social-unlink' => ['post'],
                 ],
             ],
         ];
@@ -73,7 +76,7 @@ class SiteController extends BaseController
      */
     protected function getPublicActionIds(): array
     {
-        return ['login', 'signup', 'registration-status', 'facility-name', 'error', 'captcha', 'request-password-reset', 'reset-password'];
+        return ['login', 'signup', 'registration-status', 'facility-name', 'error', 'captcha', 'request-password-reset', 'reset-password', 'social-start', 'social-callback'];
     }
 
     public function actionRegistrationStatus()
@@ -2057,70 +2060,7 @@ ORDER BY q.cupcode, q.hospcode
                 // Reset fail counter
                 Yii::$app->cache->delete($cacheKey);
 
-                if ($loginuser->approval_status !== User::APPROVAL_APPROVED) {
-                    LoginHistory::record(
-                        $loginuser->user,
-                        $loginuser->hoscode,
-                        'failed',
-                        $loginuser->approval_status === User::APPROVAL_PENDING ? 'approval_pending' : 'account_not_approved'
-                    );
-                    Yii::$app->session->setFlash(
-                        'error',
-                        $loginuser->approval_status === User::APPROVAL_PENDING
-                            ? 'บัญชีของท่านอยู่ระหว่างรออนุมัติจาก สสจ.'
-                            : 'บัญชีนี้ยังไม่ได้รับอนุมัติ กรุณาติดต่อผู้ดูแลระบบ'
-                    );
-                    return $this->render('login', ['model' => $model]);
-                }
-
-                // Open and regenerate session to prevent session fixation
-                $session->open();
-                $session->regenerateID(true);
-
-                if (!Yii::$app->user->login($loginuser, 0)) {
-                    Yii::error('ไม่สามารถสร้างสถานะการเข้าสู่ระบบสำหรับ userid=' . $loginuser->userid, __METHOD__);
-                    throw new \yii\web\ForbiddenHttpException('ไม่สามารถเข้าสู่ระบบได้ กรุณาลองอีกครั้ง');
-                }
-
-                try {
-                    Yii::$app->facilityAccess->requireAnyRole(['provincialAdmin', 'userManager', 'hospitalStaff', 'pcuStaff']);
-                    Yii::$app->facilityAccess->requirePermission('accessApplication');
-                    Yii::$app->facilityAccess->requireFacilityRoleMatches();
-                } catch (\yii\web\ForbiddenHttpException $exception) {
-                    Yii::$app->user->logout(false);
-                    Yii::$app->session->setFlash('error', 'บัญชีนี้ยังไม่ได้รับการกำหนดสิทธิ์ กรุณาติดต่อผู้ดูแลระบบ');
-                    return $this->render('login', ['model' => $model]);
-                }
-
-                $session['user']       = $loginuser->user;
-                $session['fname']      = $loginuser->fname;
-                $session['lname']      = $loginuser->lname;
-                // ปรับ orgname ดึงข้อมูลจากตาราง chospital2 
-                $hosname = (new \yii\db\Query())
-                    ->select('hosname')
-                    ->from('chospital2')
-                    ->where(['hospcode' => $loginuser->hoscode])
-                    ->scalar();
-                $session['orgname']    = $hosname;
-                $session['fullname']   = trim(($loginuser->fname ?? '') . ' ' . ($loginuser->lname ?? '')) ?: (string)$hosname;
-                $session['hoscode']    = $loginuser->hoscode;
-                $session['userid']     = $loginuser->userid;
-                $session['login_time'] = time();   // for 4-hour expiry check
-
-                // Record successful login in history
-                LoginHistory::record($loginuser->user, $loginuser->hoscode, 'success');
-
-                // ล้างข้อความแจ้งเตือนสิทธิ์ที่ค้างมาจากก่อนเข้าสู่ระบบ
-                $session->removeFlash('error');
-                $session->removeFlash('danger');
-                $session->removeFlash('warning');
-
-                // Force password change if flagged
-                if ($loginuser->must_change_password) {
-                    return $this->redirect(['/site/change-password']);
-                }
-
-                return $this->redirect(['/site/index']);
+                return $this->completeLogin($loginuser);
             }
 
             // Increment fail counter (5 min TTL) & record failure
@@ -2131,6 +2071,200 @@ ORDER BY q.cupcode, q.hospcode
         }
 
         return $this->render('login', ['model' => $model]);
+    }
+
+    /**
+     * Approval + RBAC gate, then opens the session. Shared by password and social login.
+     */
+    private function completeLogin(User $loginuser)
+    {
+        $session = Yii::$app->session;
+
+        if ($loginuser->approval_status !== User::APPROVAL_APPROVED) {
+            LoginHistory::record(
+                $loginuser->user,
+                $loginuser->hoscode,
+                'failed',
+                $loginuser->approval_status === User::APPROVAL_PENDING ? 'approval_pending' : 'account_not_approved'
+            );
+            Yii::$app->session->setFlash(
+                'error',
+                $loginuser->approval_status === User::APPROVAL_PENDING
+                    ? 'บัญชีของท่านอยู่ระหว่างรออนุมัติจาก สสจ.'
+                    : 'บัญชีนี้ยังไม่ได้รับอนุมัติ กรุณาติดต่อผู้ดูแลระบบ'
+            );
+            return $this->render('login', ['model' => new LoginForm()]);
+        }
+
+        // Open and regenerate session to prevent session fixation
+        $session->open();
+        $session->regenerateID(true);
+
+        if (!Yii::$app->user->login($loginuser, 0)) {
+            Yii::error('ไม่สามารถสร้างสถานะการเข้าสู่ระบบสำหรับ userid=' . $loginuser->userid, __METHOD__);
+            throw new \yii\web\ForbiddenHttpException('ไม่สามารถเข้าสู่ระบบได้ กรุณาลองอีกครั้ง');
+        }
+
+        try {
+            Yii::$app->facilityAccess->requireAnyRole(['provincialAdmin', 'userManager', 'hospitalStaff', 'pcuStaff']);
+            Yii::$app->facilityAccess->requirePermission('accessApplication');
+            Yii::$app->facilityAccess->requireFacilityRoleMatches();
+        } catch (\yii\web\ForbiddenHttpException $exception) {
+            Yii::$app->user->logout(false);
+            Yii::$app->session->setFlash('error', 'บัญชีนี้ยังไม่ได้รับการกำหนดสิทธิ์ กรุณาติดต่อผู้ดูแลระบบ');
+            return $this->render('login', ['model' => new LoginForm()]);
+        }
+
+        $session['user']       = $loginuser->user;
+        $session['fname']      = $loginuser->fname;
+        $session['lname']      = $loginuser->lname;
+        // ปรับ orgname ดึงข้อมูลจากตาราง chospital2 
+        $hosname = (new \yii\db\Query())
+            ->select('hosname')
+            ->from('chospital2')
+            ->where(['hospcode' => $loginuser->hoscode])
+            ->scalar();
+        $session['orgname']    = $hosname;
+        $session['fullname']   = trim(($loginuser->fname ?? '') . ' ' . ($loginuser->lname ?? '')) ?: (string)$hosname;
+        $session['hoscode']    = $loginuser->hoscode;
+        $session['userid']     = $loginuser->userid;
+        $session['login_time'] = time();   // for 4-hour expiry check
+
+        // Record successful login in history
+        LoginHistory::record($loginuser->user, $loginuser->hoscode, 'success');
+
+        // ล้างข้อความแจ้งเตือนสิทธิ์ที่ค้างมาจากก่อนเข้าสู่ระบบ
+        $session->removeFlash('error');
+        $session->removeFlash('danger');
+        $session->removeFlash('warning');
+
+        // Force password change if flagged
+        if ($loginuser->must_change_password) {
+            return $this->redirect(['/site/change-password']);
+        }
+
+        return $this->redirect(['/site/index']);
+    }
+
+    /**
+     * Starts the OAuth authorization-code flow (Google/Facebook) for login or account linking.
+     */
+    public function actionSocialStart($provider, $mode = 'login')
+    {
+        $cfg = OAuthVerifier::config((string)$provider);
+        if (!$cfg || !in_array($mode, ['login', 'link'], true)) {
+            Yii::$app->session->setFlash('error', 'ไม่รองรับหรือยังไม่ได้ตั้งค่าการเข้าสู่ระบบด้วยบัญชีนี้');
+            return $this->redirect(['/site/login']);
+        }
+        if ($mode === 'link' && empty(Yii::$app->session->get('userid'))) {
+            return $this->redirect(['/site/login']);
+        }
+
+        $state = Yii::$app->security->generateRandomString(32);
+        $verifier = Yii::$app->security->generateRandomString(64);
+        Yii::$app->session->set('social_oauth', [
+            'state' => $state,
+            'provider' => $provider,
+            'mode' => $mode,
+            'verifier' => $verifier,
+            'userid' => $mode === 'link' ? (int)Yii::$app->session->get('userid') : null,
+            'time' => time(),
+        ]);
+
+        $params = [
+            'client_id' => $cfg['clientId'],
+            'redirect_uri' => $cfg['redirect'],
+            'response_type' => 'code',
+            'state' => $state,
+        ];
+        if ($provider === 'google') {
+            $params += [
+                'scope' => 'openid email',
+                'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
+                'code_challenge_method' => 'S256',
+                'prompt' => 'select_account',
+            ];
+            $url = 'https://accounts.google.com/o/oauth2/v2/auth?';
+        } else {
+            $params['scope'] = 'email';
+            $url = 'https://www.facebook.com/v19.0/dialog/oauth?';
+        }
+        return $this->redirect($url . http_build_query($params));
+    }
+
+    /**
+     * OAuth redirect target: validates state, then logs in or links the social identity.
+     */
+    public function actionSocialCallback($state = '', $code = '')
+    {
+        Yii::$app->response->headers->set('Cache-Control', 'no-store, private');
+        $session = Yii::$app->session;
+        $ctx = $session->get('social_oauth');
+        $session->remove('social_oauth');
+
+        $valid = is_array($ctx) && $state !== '' && hash_equals($ctx['state'], (string)$state)
+            && time() - $ctx['time'] < 600;
+        if (!$valid || $code === '') {
+            $session->setFlash('error', 'การยืนยันตัวตนกับผู้ให้บริการไม่สำเร็จ กรุณาลองใหม่');
+            return $this->redirect(is_array($ctx) && $ctx['mode'] === 'link' ? ['/site/profile'] : ['/site/login']);
+        }
+
+        $isLink = $ctx['mode'] === 'link';
+        $failTo = $isLink ? ['/site/profile'] : ['/site/login'];
+
+        $cacheKey = 'login_fail:' . Yii::$app->request->userIP;
+        $fails = Yii::$app->cache->get($cacheKey) ?: 0;
+        if (!$isLink && $fails >= 5) {
+            $session->setFlash('error', 'พยายามเข้าสู่ระบบผิดเกินกำหนด กรุณารอ 5 นาทีแล้วลองใหม่');
+            return $this->redirect($failTo);
+        }
+
+        try {
+            $cfg = OAuthVerifier::config($ctx['provider']);
+            $identity = OAuthVerifier::identify($ctx['provider'], (string)$code, (string)$cfg['redirect'], $ctx['verifier']);
+        } catch (\yii\web\HttpException $e) {
+            $session->setFlash('error', $e->getMessage());
+            return $this->redirect($failTo);
+        }
+
+        if ($isLink) {
+            $userid = (int)$session->get('userid');
+            if ($userid !== (int)$ctx['userid'] || !User::findIdentity($userid)) {
+                return $this->redirect(['/site/login']);
+            }
+            $existing = UserSocial::findOne(['provider' => $identity['provider'], 'provider_uid' => $identity['uid']]);
+            if ($existing && (int)$existing->userid !== $userid) {
+                $session->setFlash('error', 'บัญชีโซเชียลนี้ถูกเชื่อมกับผู้ใช้อื่นแล้ว');
+                return $this->redirect($failTo);
+            }
+            $link = $existing ?: UserSocial::findOne(['userid' => $userid, 'provider' => $identity['provider']]) ?: new UserSocial();
+            $link->userid = $userid;
+            $link->provider = $identity['provider'];
+            $link->provider_uid = $identity['uid'];
+            $link->email = $identity['email'];
+            $link->created_at = $link->created_at ?: time();
+            $link->save(false);
+            $session->setFlash('success', 'เชื่อมบัญชี ' . ucfirst($identity['provider']) . ' เรียบร้อยแล้ว');
+            return $this->redirect($failTo);
+        }
+
+        $link = UserSocial::findOne(['provider' => $identity['provider'], 'provider_uid' => $identity['uid']]);
+        $loginuser = $link ? User::findOne(['userid' => $link->userid, 'is_deleted' => User::NOT_DELETED]) : null;
+        if (!$loginuser) {
+            Yii::$app->cache->set($cacheKey, $fails + 1, 300);
+            LoginHistory::record((string)($identity['email'] ?? $identity['provider']), null, 'failed', 'social_not_linked');
+            $session->setFlash('error', 'บัญชีโซเชียลนี้ยังไม่ได้เชื่อมกับผู้ใช้ในระบบ กรุณาเข้าสู่ระบบด้วยรหัสผ่านแล้วเชื่อมบัญชีที่หน้าข้อมูลส่วนตัวก่อน');
+            return $this->redirect($failTo);
+        }
+
+        return $this->completeLogin($loginuser);
+    }
+
+    public function actionSocialUnlink($provider)
+    {
+        UserSocial::deleteAll(['userid' => (int)Yii::$app->session->get('userid'), 'provider' => (string)$provider]);
+        Yii::$app->session->setFlash('success', 'ยกเลิกการเชื่อมบัญชีเรียบร้อยแล้ว');
+        return $this->redirect(['/site/profile']);
     }
 
     /**

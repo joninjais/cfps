@@ -106,6 +106,46 @@ $this->title = 'ข้อมูลส่วนตัว';
                         <?php \yii\widgets\ActiveForm::end(); ?>
                     </div>
                 </div>
+
+                <?php
+                $linked = [];
+                foreach (\backend\models\UserSocial::findAll(['userid' => $user->userid]) as $l) {
+                    $linked[$l->provider] = $l->email;
+                }
+                $socialProviders = ['google' => ['fa-google', 'Google'], 'facebook' => ['fa-facebook', 'Facebook']];
+                ?>
+                <div class="box box-info">
+                    <div class="box-header with-border">
+                        <h3 class="box-title"><i class="fa fa-link"></i> เชื่อมบัญชีโซเชียล</h3>
+                    </div>
+                    <div class="box-body">
+                        <?php foreach ($socialProviders as $p => [$icon, $label]): ?>
+                            <?php $enabled = \backend\components\OAuthVerifier::config($p) !== null; ?>
+                            <?php if (!$enabled && !isset($linked[$p])) continue; ?>
+                            <div class="clearfix" style="margin-bottom:10px;">
+                                <span style="line-height:34px;">
+                                    <i class="fa <?= $icon ?>"></i> <strong><?= $label ?></strong>
+                                    <?php if (isset($linked[$p])): ?>
+                                        <span class="text-success"> เชื่อมแล้ว<?= $linked[$p] ? ' (' . Html::encode($linked[$p]) . ')' : '' ?></span>
+                                    <?php else: ?>
+                                        <span class="text-muted"> ยังไม่ได้เชื่อม</span>
+                                    <?php endif; ?>
+                                </span>
+                                <span class="pull-right">
+                                    <?php if (isset($linked[$p])): ?>
+                                        <?= Html::a('<i class="fa fa-unlink"></i> ยกเลิกการเชื่อม', ['/site/social-unlink', 'provider' => $p], [
+                                            'class' => 'btn btn-default btn-sm',
+                                            'data-method' => 'post',
+                                            'data-confirm' => 'ยืนยันการยกเลิกการเชื่อมบัญชี ' . $label . '?',
+                                        ]) ?>
+                                    <?php elseif ($enabled): ?>
+                                        <?= Html::a('<i class="fa fa-link"></i> เชื่อมบัญชี', ['/site/social-start', 'provider' => $p, 'mode' => 'link'], ['class' => 'btn btn-primary btn-sm']) ?>
+                                    <?php endif; ?>
+                                </span>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
             </div>
         </div>
     </section>
